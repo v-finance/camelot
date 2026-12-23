@@ -33,6 +33,7 @@ import typing
 from camelot.core.naming import initial_naming_context, NameNotFoundException
 from camelot.admin.action.base import Mode
 
+from ...core.qt import QtWidgets
 from .item_view import OpenTableView
 
 @dataclass
@@ -55,6 +56,7 @@ class SelectObjects(OpenTableView):
     modes: typing.List[Mode] = field(default_factory=list)
 
     blocking: bool = True
+    buttons: list = field(default_factory=lambda: [QtWidgets.QMessageBox.StandardButton.Ok, QtWidgets.QMessageBox.StandardButton.Cancel])
 
     def __post_init__(self, value, admin, proxy, search_text):
         super().__post_init__(value, admin, proxy, search_text)
@@ -72,7 +74,6 @@ class SelectObjects(OpenTableView):
 
     @staticmethod
     def _add_actions(admin, actions):
-        actions.extend(admin.get_list_actions())
         actions.extend(admin.get_filters())
         actions.extend(admin.get_select_list_toolbar_actions())
 

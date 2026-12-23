@@ -1,9 +1,12 @@
+from itertools import count
 import logging
-import json
 
-from camelot.core.qt import QtCore
-from ..view.requests import AbstractRequest
-from .singleton import QSingleton
+import orjson
+
+from camelot.core.qt import QtCore, Qt
+
+from ..view.requests import AbstractClientConnection
+from ..view.responses import Ready
 
 LOGGER = logging.getLogger(__name__)
 
@@ -32,46 +35,55 @@ def get_window():
     return _window
 
 def cpp_action_step(gui_context_name, name, step=QtCore.QByteArray()):
+    """
+    Send an action step to the C++ backend, and return the result as a dict.
+
+    TODO FIXME:
+        This function is sometimes mocked in tests to return network request results without actually connecting with third-party services.
+        This should problably be revised in the future and implemented in a more robust way on the level of the network request itself,
+        so that the network request can be tested without actually connecting to third-party services.
+    """
     response = get_root_backend().action_step(gui_context_name, name, step)
-    return json.loads(response.data())
+    return orjson.loads(response.data())
 
 
-class PythonConnection(QtCore.QObject, metaclass=QSingleton):
+connection_counter = count()
+
+class PythonConnection(QtCore.QObject, AbstractClientConnection):
     """Use python to connect to a server, this is done by using
-    the PythonRootBackend, and lister for signals from the action runner
+    the PythonRootBackend, and listen for signals from the action runner
     and the dgc.  As any instance of this class listens to requests for the
     server, only one instance of this class should exist, to avoid sending
     multiple responses for the same request to the client.
     """
 
     def __init__(self):
+        assert next(connection_counter) == 0, "Only one instance of PythonConnection should be created"
         super().__init__()
-        backend = get_root_backend()
-        dgc = backend.distributed_garbage_collector()
-        dgc.request.connect(self.on_request)
-        backend.action_runner().request.connect(self.on_request)
-        # would this start the main action ?? or only if one was bound ?
-        backend.action_runner().onConnected()
+        self.backend = get_root_backend()
+        self.dgc = self.backend.distributed_garbage_collector()
 
-    @classmethod
-    def _execute_serialized_request(cls, serialized_request, response_handler):
-        try:
-            AbstractRequest.handle_request(
-                serialized_request, response_handler, response_handler
-            )
-        except Exception as e:
-            LOGGER.error('Unhandled exception in model process', exc_info=e)
-            import traceback
-            traceback.print_exc()
-        except SystemExit:
-            LOGGER.debug('Terminating')
-            raise
-        except:
-            LOGGER.error('Unhandled event in model process')
+    def __enter__(self):
+        self.dgc_connection = self.dgc.request.connect(self.on_request)
+        # queued, to allow the python code to store the returned gui_run of the action before
+        # the actual action step results are sent back
+        self.action_connection = self.backend.action_runner().request.connect(
+            self.on_request, Qt.ConnectionType.QueuedConnection
+        )
+        # as this connection is used for testing, don't provide a hint for an action to start
+        # running, to keep the testing code in control of when actions start running
+        self.send_response(Ready(action_name=None, model_context=None))
+        return self
+    
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        self.backend.action_runner().waitForCompletion()
+        QtCore.QObject.disconnect(self.dgc_connection)
+        QtCore.QObject.disconnect(self.action_connection)
+        return False
 
     @QtCore.qt_slot(QtCore.QByteArray)
     def on_request(self, request):
-        self._execute_serialized_request(request.data(), self)
+        self._execute_serialized_request(request.data())
 
     @classmethod
     def send_response(cls, response):
